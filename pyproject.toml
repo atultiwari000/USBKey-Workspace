@@ -1,0 +1,20 @@
+[project]
+name = "usbkey"
+version = "0.1.0"
+description = "Encrypted USB auto-login and workspace launcher"
+authors = [{ name = "Atul" }]
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1.7",
+    "pyyaml>=6.0.1",
+    "psutil>=5.9.8",
+]
+
+[project.scripts]
+usbkey-init = "src.cli:init_cmd"
+usbkey-register = "src.cli:register_cmd"
+usbkey-daemon = "src.cli:daemon_cmd"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
