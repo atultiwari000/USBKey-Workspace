@@ -3,6 +3,8 @@
 Tracks mount state, session state, and running workspace processes.
 """
 
+import os
+
 
 class DaemonState:
     """Runtime state for USB AutoKey daemon lifecycle."""
@@ -41,9 +43,8 @@ class DaemonState:
         pid = self._workspace_processes.get(workspace_name)
         if pid is None:
             return False
-        import os
         try:
-            os.kill(pid, 0)  # Signal 0 checks existence without killing
+            os.kill(pid, 0)
             return True
         except (ProcessLookupError, OSError):
             return False

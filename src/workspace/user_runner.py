@@ -1,9 +1,11 @@
 import os
 import pwd
+import re
+import shlex
 import subprocess
 
 
-def get_graphical_user() -> str:
+def get_graphical_user(fallback: bool = True) -> str | None:
     """Retrieve username of the active graphical session user."""
     try:
         res = subprocess.run(
@@ -24,10 +26,17 @@ def get_graphical_user() -> str:
                 if "=" in row:
                     k, v = row.split("=", 1)
                     info[k] = v
-            if info.get("Type") in ("wayland", "x11") and info.get("State") == "active":
+            if (
+                info.get("Class") == "user"
+                and info.get("Type") in ("wayland", "x11")
+                and info.get("State") == "active"
+            ):
                 return info.get("Name")
     except Exception as e:
         print(f"Error finding graphical user: {e}")
+
+    if not fallback:
+        return None
 
     # Fallback 1: SUDO_USER (user who invoked sudo)
     sudo_user = os.environ.get('SUDO_USER')
@@ -68,6 +77,7 @@ def _get_user_session_env(username: str) -> dict[str, str]:
         "USER": username,
         "LOGNAME": username,
         "XDG_RUNTIME_DIR": runtime_dir,
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
     }
 
     # Try to detect Wayland display from user runtime dir (most reliable)
@@ -119,16 +129,24 @@ def run_as_user(username: str, cmd: str, cwd: str = None, env: dict = None) -> s
         }
 
     # Build env exports for the subshell
-    exports = [f'{k}="{v}"' for k, v in base_env.items()]
+    valid_env_name = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    exports = [
+        f"{k}={shlex.quote(str(v))}"
+        for k, v in base_env.items()
+        if valid_env_name.match(k)
+    ]
 
-    # Merge caller-supplied env (secrets) — never override core GUI vars
-    core_vars = {"HOME", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"}
+    # Merge caller-supplied env without overriding core GUI variables.
+    core_vars = {
+        "HOME", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "PATH",
+        "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+    }
     if env:
         for k, v in env.items():
-            if k not in core_vars:
-                exports.append(f'{k}="{v}"')
+            if k not in core_vars and valid_env_name.match(k):
+                exports.append(f"{k}={shlex.quote(str(v))}")
 
-    cd_prefix = f"cd {cwd} && " if cwd else ""
+    cd_prefix = f"cd {shlex.quote(cwd)} && " if cwd else ""
     full_cmd = f"export {' '.join(exports)} && {cd_prefix}{cmd}"
 
     proc = subprocess.Popen([

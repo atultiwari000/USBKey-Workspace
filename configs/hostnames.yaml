@@ -1,0 +1,4 @@
+machines:
+  # Replace this example hostname with: hostnamectl --static
+  your-hostname: workstation.yaml
+  default: workstation.yaml

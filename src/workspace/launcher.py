@@ -1,21 +1,22 @@
 import os
-import subprocess
-import yaml
+import shlex
 import socket
+import time
+from urllib.parse import quote
+
+import yaml
+
 from .user_runner import get_graphical_user, run_as_user
 from ..daemon.state import daemon_state
-from ..daemon.process_tracker import is_pid_alive
 
 from ..secrets.vault import Vault
 
-
-
+MOUNT_POINT = "/mnt/usbkey"
 
 
 def load_workspace_config() -> dict:
     """Read hostname yaml and corresponding workspace config from mounted USB."""
-    mount_point = "/mnt/usbkey"
-    hostnames_path = os.path.join(mount_point, "configs", "hostnames.yaml")
+    hostnames_path = os.path.join(MOUNT_POINT, "configs", "hostnames.yaml")
 
     if not os.path.exists(hostnames_path):
         raise FileNotFoundError(f"hostnames.yaml not found at {hostnames_path}")
@@ -24,12 +25,23 @@ def load_workspace_config() -> dict:
         mapping = yaml.safe_load(f)
 
     hostname = socket.gethostname()
-    config_file = mapping.get("machines", {}).get(hostname, "default.yaml")
+    if not isinstance(mapping, dict):
+        raise ValueError("hostnames.yaml must contain a YAML mapping")
 
-    config_path = os.path.join(mount_point, "configs", config_file)
+    machines = mapping.get("machines", {})
+    if not isinstance(machines, dict):
+        raise ValueError("hostnames.yaml machines entry must be a mapping")
+    config_file = machines.get(hostname, machines.get("default", "default.yaml"))
+    if not isinstance(config_file, str) or os.path.isabs(config_file):
+        raise ValueError("workspace config filename must be relative")
+
+    config_root = os.path.realpath(os.path.join(MOUNT_POINT, "configs"))
+    config_path = os.path.realpath(os.path.join(config_root, config_file))
+    if os.path.commonpath((config_root, config_path)) != config_root:
+        raise ValueError("workspace config must stay inside the configs directory")
     if not os.path.exists(config_path):
         # Fallback to default
-        config_path = os.path.join(mount_point, "configs", "default.yaml")
+        config_path = os.path.join(config_root, "default.yaml")
 
     if not os.path.exists(config_path):
         raise FileNotFoundError(f"Config path {config_path} not found.")
@@ -41,7 +53,13 @@ def execute_workspace(workspace: dict, username: str):
     """Execute workspace setup sequentially, tracking alive PIDs."""
     workspace_name = workspace.get("name", "Unnamed Workspace")
     path = workspace.get("path")
-    env = os.environ.copy()
+    env = {}
+
+    # Workspace-specific variables are intentionally plain config data. Keep
+    # secrets separate so the config can be safely edited and versioned.
+    configured_env = workspace.get("env", {})
+    if isinstance(configured_env, dict):
+        env.update({str(key): str(value) for key, value in configured_env.items()})
 
     # Set up environment variables/secrets if any
     try:
@@ -58,7 +76,7 @@ def execute_workspace(workspace: dict, username: str):
     if script:
         # script can be relative to USB mount or absolute
         if not script.startswith("/"):
-            script = os.path.join("/mnt/usbkey", "scripts", script)
+            script = os.path.join(MOUNT_POINT, "scripts", script)
         if os.path.exists(script):
             print(f"[{workspace_name}] Running script: {script}")
             proc = run_as_user(username, script, cwd=path, env=env)
@@ -80,11 +98,25 @@ def execute_workspace(workspace: dict, username: str):
         proc = run_as_user(username, run_cmd, cwd=path, env=env)
         daemon_state.track_process(f"run_{workspace_name}", proc.pid)
 
-    if open_in == "vscode":
+    if open_in == "vscode" and path:
         print(f"[{workspace_name}] Opening VSCode")
-        full_cmd = f"cd {path} && code ."
-        proc = run_as_user(username, full_cmd, env=env)
-        daemon_state.track_process(f"code_{path}", proc.pid)
+
+        # Use the desktop URL handler instead of starting a second Electron
+        # CLI process from udev. The handler forwards the folder to the user's
+        # existing VS Code instance when one is already running.
+        folder_uri = f"vscode://file{quote(os.path.abspath(path), safe='/')}"
+        proc = run_as_user(username, f"gio open {shlex.quote(folder_uri)}", cwd=path, env=env)
+        proc.wait()
+
+
+def _wait_for_graphical_user(attempts: int = 60, delay: float = 1.0) -> str | None:
+    """Wait briefly because USB udev events can arrive before SDDM finishes."""
+    for _ in range(attempts):
+        username = get_graphical_user(fallback=False)
+        if username and username != "root":
+            return username
+        time.sleep(delay)
+    return None
 
 def launch_all_workspaces():
     """Load config, check running processes, and launch if necessary."""
@@ -92,9 +124,12 @@ def launch_all_workspaces():
         config = load_workspace_config()
     except Exception as e:
         print(f"Error loading configs: {e}")
-        return
+        return False
 
-    user = get_graphical_user()
+    user = _wait_for_graphical_user()
+    if not user:
+        print("No graphical user session is ready; workspace launch deferred")
+        return False
 
     for ws in config.get("workspaces", []):
         ws_name = ws.get("name")
@@ -109,3 +144,5 @@ def launch_all_workspaces():
 
         print(f"Launching workspace: {ws_name}")
         execute_workspace(ws, user)
+
+    return True

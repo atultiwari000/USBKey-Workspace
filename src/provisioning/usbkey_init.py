@@ -43,6 +43,7 @@ def init_usbkey(device_path: str) -> dict[str, str]:
     key_file = "/etc/usbkey/machine.key"
     with open(key_file, "wb") as f:
         f.write(machine_key)
+    os.chmod(key_file, 0o600)
 
     # Step 3: Format LUKS2 with machine key as initial key slot
     format_luks(encrypted, key_file)

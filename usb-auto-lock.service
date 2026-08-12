@@ -1,0 +1,13 @@
+[Unit]
+Description=Lock session if USB key is absent after boot
+After=display-manager.service usbkey-daemon.service
+Requires=display-manager.service
+Wants=usbkey-daemon.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/usbkey/usbkey.conf
+ExecStart=/opt/usbkey/bin/lock-if-no-usb.sh
+
+[Install]
+WantedBy=graphical.target

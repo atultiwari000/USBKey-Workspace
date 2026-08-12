@@ -1,0 +1,34 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.log
+
+# Local machine and secret configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.age
+*.secret
+secrets/
+vault.*
+identity.txt
+
+# Device-specific provisioning and runtime files
+/etc/
+machine.key
+usb-uuid
+usb-serial
+*.bak
+*.backup
+*.swp
+*.swo
+
+# Generated local reports and OS/editor metadata
+.DS_Store
+.directory
+.idea/
+.vscode/

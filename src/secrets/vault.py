@@ -15,6 +15,7 @@ class Vault:
             print("Generating new age identity...")
             with open(cls.ID_PATH, "w") as f:
                 subprocess.run(["age-keygen"], stdout=f, check=True)
+            os.chmod(cls.ID_PATH, 0o600)
 
             # Create empty vault
             cls.save({})
@@ -51,6 +52,7 @@ class Vault:
             ["age", "-r", pubkey, "-o", cls.VAULT_PATH],
             input=val, text=True, check=True
         )
+        os.chmod(cls.VAULT_PATH, 0o600)
 
     @classmethod
     def resolve_secrets(cls, secrets_config: dict) -> dict:

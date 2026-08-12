@@ -169,18 +169,18 @@ Instead of simulating keystrokes at login screen (fragile, Wayland blocks it), u
 **Config format (`configs/workstation-1.yaml`):**
 ```yaml
 name: "Dev Workstation"
-hostname: "atul-workstation"
+hostname: "your-workstation"
 
 workspaces:
   - name: "Backend API"
-    path: "/home/atul/projects/my-api"
+    path: "/home/your-linux-username/projects/my-api"
     commands:
       - "git pull origin main"
       - "docker compose build"
       - "docker compose up -d"
     
   - name: "Frontend App"  
-    path: "/home/atul/projects/my-frontend"
+    path: "/home/your-linux-username/projects/my-frontend"
     commands:
       - "git pull origin main"
       - "npm install"
@@ -196,8 +196,8 @@ secrets:
 **Hostname mapping (`configs/hostnames.yaml`):**
 ```yaml
 machines:
-  atul-workstation: workstation-1.yaml
-  atul-server: server-prod.yaml
+  your-workstation: workstation-1.yaml
+  your-server: server-prod.yaml
   default: workstation-1.yaml  # fallback
 ```
 
@@ -368,3 +368,23 @@ usbkey/
 - **Config:** YAML (via `pyyaml`)
 - **Key derivation:** HMAC-SHA256 (via `hashlib`)
 - **System deps:** `cryptsetup`, `udisks2`, `age`, `parted`
+
+
+
+The simplest things that make it stop working are:
+Remove or alter /etc/usbkey/machine.key
+Change the laptop’s /etc/machine-id
+Register the USB to another machine
+Change the LUKS key slots or reformat the encrypted partition
+Rename/remove /mnt/usbkey/configs/hostnames.yaml
+Change the mapper name or mount path in the installed configuration
+Yes, you can change the machine ID, but it is generally a bad idea on a running Linux installation. It can affect systemd services, databases, networking, licenses, caches, and other machine-specific state. If you change it, USBKey will likely stop unlocking the USB because the derived identity no longer matches.
+To check the current ID:
+cat /etc/machine-id
+To intentionally invalidate USBKey without changing the system identity, the safer test is to back up the local key:
+sudo cp -a /etc/usbkey/machine.key /etc/usbkey/machine.key.backup
+sudo rm /etc/usbkey/machine.key
+Restore it with:
+sudo mv /etc/usbkey/machine.key.backup /etc/usbkey/machine.key
+sudo chmod 600 /etc/usbkey/machine.key
+Changing the machine ID alone may not be enough if the existing machine.key remains present, because the daemon currently uses the stored key rather than recalculating it at every boot.

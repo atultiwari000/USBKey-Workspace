@@ -1,0 +1,9 @@
+[Unit]
+Description=Unlock USBKey device %i
+After=usbkey-daemon.service systemd-udev-settle.service
+Before=usbkey-workspace.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/usbkey-daemon --action insert --device /dev/%i
+ExecStartPost=/usr/bin/systemctl start --no-block usbkey-workspace.service

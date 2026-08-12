@@ -1,0 +1,11 @@
+[Unit]
+Description=Mount USB key if present at boot
+After=local-fs.target systemd-udevd.service
+Before=display-manager.service graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/usbkey/bin/scan-usbkey.sh
+
+[Install]
+WantedBy=multi-user.target

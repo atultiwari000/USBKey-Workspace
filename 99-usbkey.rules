@@ -1,0 +1,2 @@
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="crypto_LUKS", ENV{ID_PART_ENTRY_NUMBER}=="2", ENV{SYSTEMD_WANTS}+="usbkey-insert@%k.service"
+ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_PART_ENTRY_NUMBER}=="2", RUN+="/opt/usbkey/bin/run-daemon.sh --action remove"

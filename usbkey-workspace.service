@@ -1,0 +1,12 @@
+[Unit]
+Description=Launch USBKey workspace after the graphical session is ready
+After=display-manager.service usbkey-daemon.service
+Requires=display-manager.service
+ConditionPathExists=/run/sddm/usbkey-present
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/usbkey-daemon --action workspace
+
+[Install]
+WantedBy=graphical.target

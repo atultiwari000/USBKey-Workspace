@@ -36,8 +36,16 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(daemon_state._mapper_name, "usbkey_crypt")
         self.assertEqual(daemon_state._mount_point, "/mnt/usbkey")
 
-        # cryptsetup open + mount called
-        self.assertEqual(mock_run.call_count, 2)
+        # cryptsetup open + mount called; SELinux labeling may add helper calls.
+        self.assertIn(
+            ["cryptsetup", "open", "--key-file", "/etc/usbkey/machine.key",
+             "/dev/sdb2", "usbkey_crypt"],
+            [call.args[0] for call in mock_run.call_args_list],
+        )
+        self.assertIn(
+            ["systemd-mount", "/dev/mapper/usbkey_crypt", "/mnt/usbkey"],
+            [call.args[0] for call in mock_run.call_args_list],
+        )
 
     @patch("src.daemon.pipeline.subprocess.run")
     @patch("src.daemon.pipeline._mapper_active", return_value=True)

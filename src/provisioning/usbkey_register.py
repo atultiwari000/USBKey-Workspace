@@ -1,18 +1,21 @@
 import os
 import hashlib
+import tempfile
+from datetime import datetime
 
 from src.provisioning.luks_manager import add_key_slot
 
 
-def register_machine(device_path: str) -> str:
+def register_machine(device_path: str, existing_key_path: str | None = None) -> str:
     """Register this machine to work with an existing authenticated USB.
 
     Steps:
     1. Read machine-id from /etc/machine-id
     2. Derive machine-specific key: SHA256(machine-id + usbkey-salt)
-    3. Check if /etc/usbkey/machine.key exists; if yes, use it
-    4. If not, generate and store
-    5. Add key slot to USB's encrypted partition
+    3. Derive a new key for this machine.
+    4. Use the current local key, or an explicitly supplied old key, to add
+       the new machine key to the LUKS volume.
+    5. Store the new machine key locally.
     6. Store hostname -> config mapping
 
     Args:
@@ -27,26 +30,44 @@ def register_machine(device_path: str) -> str:
 
     with open(machine_id_path, "r") as f:
         machine_id = f.read().strip()
+    if not machine_id:
+        raise RuntimeError("machine-id is empty")
+
+    key_material = f"{machine_id}-usbkey-salt".encode("utf-8")
+    machine_key = hashlib.sha256(key_material).digest()
 
     key_file = "/etc/usbkey/machine.key"
     os.makedirs("/etc/usbkey", exist_ok=True)
 
-    # Check if key already exists (from init or previous register)
-    if os.path.exists(key_file):
-        with open(key_file, "rb") as f:
-            machine_key = f.read()
-    else:
-        # Derive key: SHA256(machine-id + salt)
-        key_material = f"{machine_id}-usbkey-salt".encode("utf-8")
-        machine_key = hashlib.sha256(key_material).digest()
-        with open(key_file, "wb") as f:
-            f.write(machine_key)
-
     # Find encrypted partition on the USB device
     encrypted_partition = _find_encrypted_partition(device_path)
 
-    # Add machine key as a LUKS key slot
-    add_key_slot(encrypted_partition, key_file, key_file)
+    auth_key_path = existing_key_path or (key_file if os.path.exists(key_file) else None)
+    if auth_key_path is None:
+        raise RuntimeError(
+            "No existing USB key is available. Supply the old key with "
+            "--existing-key when registering a new machine."
+        )
+
+    with open(auth_key_path, "rb") as f:
+        same_key = f.read() == machine_key
+
+    if not same_key:
+        fd, new_key_path = tempfile.mkstemp(prefix="machine.key.", dir="/etc/usbkey")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(machine_key)
+            add_key_slot(encrypted_partition, auth_key_path, new_key_path)
+            os.replace(new_key_path, key_file)
+            os.chmod(key_file, 0o600)
+        finally:
+            if os.path.exists(new_key_path):
+                os.unlink(new_key_path)
+    else:
+        with open(key_file, "wb") as f:
+            f.write(machine_key)
+        os.chmod(key_file, 0o600)
 
     # Get hostname for config mapping
     hostname = os.uname().nodename
@@ -58,7 +79,7 @@ def register_machine(device_path: str) -> str:
         "hostname": hostname,
         "key_file": key_file,
         "device_path": device_path,
-        "registered_at": __import__("datetime").datetime.now().isoformat()
+        "registered_at": datetime.now().isoformat()
     }
 
     config_file = os.path.join(config_dir, f"{hostname}.yaml")

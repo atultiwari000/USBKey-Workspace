@@ -1,0 +1,10 @@
+name: workstation
+
+workspaces:
+  - name: usbkey-dev
+    path: /home/your-linux-username/projects/your-project
+    env:
+      USBKEY_WORKSPACE: usbkey-dev
+    commands:
+      - echo "USB key workspace launched"
+    open_in: vscode

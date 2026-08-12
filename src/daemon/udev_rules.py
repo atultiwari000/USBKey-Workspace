@@ -3,8 +3,6 @@ import os
 def generate_udev_rules():
     """Generate udev rules based on stored uuid and serial."""
     uuid_path = "/etc/usbkey/usb-uuid"
-    serial_path = "/etc/usbkey/usb-serial"
-
     if not os.path.exists(uuid_path):
         raise FileNotFoundError("usb-uuid not found. Run usbkey-init or usbkey-register first.")
 
@@ -14,9 +12,9 @@ def generate_udev_rules():
     # Rule matching the LUKS partition UUID
     rule = (
         f'ACTION=="add", SUBSYSTEM=="block", ENV{{ID_FS_UUID}}=="{uuid}", '
-        f'RUN+="/usr/bin/usbkey-daemon --action=insert --device=/dev/%k"\n'
+        f'ENV{{SYSTEMD_WANTS}}+="usbkey-insert@%k.service"\n'
         f'ACTION=="remove", SUBSYSTEM=="block", ENV{{ID_FS_UUID}}=="{uuid}", '
-        f'RUN+="/usr/bin/usbkey-daemon --action=remove"\n'
+        f'RUN+="/opt/usbkey/bin/run-daemon.sh --action remove"\n'
     )
 
     rules_path = "/etc/udev/rules.d/99-usbkey.rules"
