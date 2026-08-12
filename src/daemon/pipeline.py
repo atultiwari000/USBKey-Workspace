@@ -1,54 +1,71 @@
-import os
 import subprocess
-from .state import StateManager
+import os
 
+from ..daemon.state import daemon_state
 from ..workspace.launcher import launch_all_workspaces
-from ..auth.session_manager import unlock_all_sessions, lock_all_sessions
+from ..auth.session_manager import unlock_all_sessions
 
-def handle_insert(device: str):
-    print(f"USB inserted: {device}")
-    state = StateManager()
+MAPPER_NAME = "usbkey_crypt"
+MOUNT_POINT = "/mnt/usbkey"
+MAPPER_DEV = f"/dev/mapper/{MAPPER_NAME}"
+KEY_FILE = "/etc/usbkey/machine.key"
 
-    # 1. Decrypt LUKS (if not already opened)
-    if not os.path.exists("/dev/mapper/usbkey"):
-        # We need the key file from host
-        key_file = "/etc/usbkey/machine.key"
-        try:
-            subprocess.run(["cryptsetup", "open", device, "usbkey", "--key-file", key_file], check=True)
-        except subprocess.CalledProcessError:
-            print("Failed to decrypt LUKS. Using invalid machine key?")
-            return
 
-    # 2. Mount
-    if not os.path.ismount("/mnt/usbkey"):
-        os.makedirs("/mnt/usbkey", exist_ok=True)
-        subprocess.run(["mount", "/dev/mapper/usbkey", "/mnt/usbkey"], check=True)
+def _mapper_active() -> bool:
+    return os.path.exists(MAPPER_DEV)
 
-    # 3. Unlock screen session directly if locked
+
+def _is_mounted() -> bool:
+    """Check if /mnt/usbkey is actually mounted."""
+    try:
+        with open("/proc/mounts", "r") as f:
+            for line in f:
+                if f" {MOUNT_POINT} " in line:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def handle_insert(device: str) -> None:
+    # Resolve partition path
+    if device.startswith("/dev/"):
+        dev_path = device
+    else:
+        dev_path = f"/dev/{device}"
+    partition_path = f"{dev_path}2"
+
+    if not os.path.exists(partition_path):
+        raise FileNotFoundError(f"Partition {partition_path} not found. Is the USB plugged in?")
+
+    # 1. Decrypt (idempotent — skip if mapper already active)
+    if not _mapper_active():
+        subprocess.run(
+            ["cryptsetup", "open", "--key-file", KEY_FILE, partition_path, MAPPER_NAME],
+            check=True
+        )
+        daemon_state.record_mount(MAPPER_NAME, MOUNT_POINT)
+
+    # 2. Mount (idempotent — skip if already mounted)
+    if not _is_mounted():
+        os.makedirs(MOUNT_POINT, exist_ok=True)
+        subprocess.run(["mount", MAPPER_DEV, MOUNT_POINT], check=True)
+        daemon_state.record_mount(MAPPER_NAME, MOUNT_POINT)
+
+    # 3. Unlock sessions + launch workspaces
     unlock_all_sessions()
-
-    # 4. Handle Login/Auth
-    # In practice, GDM auth is handled by PAM module for cold boots.
-
-    # 5. Workspace Launcher
-    if not state.is_unlocked():
-        # Clean cold-start unlock
-        state.set_unlocked(True)
-
     launch_all_workspaces()
 
 
-def handle_remove():
-    print("USB removed")
-    state = StateManager()
-
-    # 1. Lock screen (leave processes running)
+def handle_remove() -> None:
+    """Handle USB remove event. Lock sessions, unmount, close LUKS."""
+    from ..auth.session_manager import lock_all_sessions
     lock_all_sessions()
 
-    # 2. Unmount & Close LUKS
-    if os.path.ismount("/mnt/usbkey"):
-        subprocess.run(["umount", "/mnt/usbkey"], check=True)
-    if os.path.exists("/dev/mapper/usbkey"):
-        subprocess.run(["cryptsetup", "close", "usbkey"], check=True)
+    if _is_mounted():
+        subprocess.run(["umount", MOUNT_POINT], check=False)
 
-    state.set_unlocked(False)
+    if _mapper_active():
+        subprocess.run(["cryptsetup", "close", MAPPER_NAME], check=False)
+
+    daemon_state.clear_mount()

@@ -1,87 +1,57 @@
 import os
-import shutil
-import tempfile
-from .partition import partition_usb
-from .crypto import derive_machine_key
-from .luks_manager import format_luks, open_luks, close_luks
 import subprocess
 
-def init_usbkey(device_path: str):
-    """Format and provision a new USB drive."""
-    # 1. Partition disk
-    partitions = partition_usb(device_path)
-    part_unenc = partitions["unencrypted"]
-    part_enc = partitions["encrypted"]
+from src.provisioning.partition import partition_usb
+from src.provisioning.luks_manager import format_luks, open_luks, close_luks
 
-    # 2. Mount FAT partition to write salt
-    with tempfile.TemporaryDirectory() as tmpdir:
-        subprocess.run(["mount", part_unenc, tmpdir], check=True)
-        try:
-            # Generate random salt
-            salt = os.urandom(32)
-            salt_path = os.path.join(tmpdir, "keysalt")
-            with open(salt_path, "wb") as f:
-                f.write(salt)
-        finally:
-            subprocess.run(["umount", tmpdir], check=True)
 
-    # 3. Derive key for this host
-    mkey = derive_machine_key(salt)
+def init_usbkey(device_path: str) -> dict[str, str]:
+    """Format and provision a new USB pendrive.
 
-    # 4. Save host key on the host
+    Steps:
+    1. Partition the USB: 10MB unencrypted (VFAT) + rest LUKS-encrypted
+    2. Generate machine-specific key from /etc/machine-id
+    3. Format LUKS2 on encrypted partition
+    4. Open LUKS, create ext4 filesystem inside, close LUKS
+    5. Return partition paths
+
+    Returns dict with 'unencrypted' and 'encrypted' partition paths.
+    """
+    # Step 1: Partition the USB
+    partition_paths = partition_usb(device_path)
+    unencrypted = partition_paths["unencrypted"]
+    encrypted = partition_paths["encrypted"]
+
+    # Step 2: Generate machine-specific key
+    # HMAC-SHA256(master_salt, machine-id)
+    # Use machine-id as salt, or a fixed salt stored on the USB
+    machine_id_path = "/etc/machine-id"
+    if not os.path.exists(machine_id_path):
+        raise RuntimeError(f"machine-id not found at {machine_id_path}")
+
+    with open(machine_id_path, "r") as f:
+        machine_id = f.read().strip()
+
+    # Derive key: use first 32 bytes of HMAC-SHA256
+    # In production, this would use a proper key derivation
+    key_material = f"{machine_id}-usbkey-salt".encode("utf-8")
+    import hashlib
+    machine_key = hashlib.sha256(key_material).digest()
+
+    # Write key to /etc/usbkey/machine.key
     os.makedirs("/etc/usbkey", exist_ok=True)
-    host_key_path = "/etc/usbkey/machine.key"
-    with open(host_key_path, "wb") as f:
-        f.write(mkey)
-    os.chmod(host_key_path, 0o400) # read only by root
+    key_file = "/etc/usbkey/machine.key"
+    with open(key_file, "wb") as f:
+        f.write(machine_key)
 
-    # 5. Format LUKS partition with derived key
-    format_luks(part_enc, host_key_path)
+    # Step 3: Format LUKS2 with machine key as initial key slot
+    format_luks(encrypted, key_file)
 
-    # 6. Initialize filesystem inside LUKS
-    mapper_name = "usbkey_install"
-    open_luks(part_enc, mapper_name, host_key_path)
-    try:
-        mapped_dev = f"/dev/mapper/{mapper_name}"
-        subprocess.run(["mkfs.ext4", "-F", mapped_dev], check=True)
+    # Step 4: Open LUKS, create filesystem, close LUKS
+    mapper_name = "usbkey_crypt"
+    open_luks(encrypted, mapper_name, key_file)
+    mapper_dev = f"/dev/mapper/{mapper_name}"
+    subprocess.run(["mkfs.ext4", "-F", mapper_dev], check=True, capture_output=True)
+    close_luks(mapper_name)
 
-        # Mount LUKS filesystem and create initial directories
-        with tempfile.TemporaryDirectory() as mount_dir:
-            subprocess.run(["mount", mapped_dev, mount_dir], check=True)
-            try:
-                os.makedirs(os.path.join(mount_dir, "configs"), exist_ok=True)
-                os.makedirs(os.path.join(mount_dir, "secrets"), exist_ok=True)
-
-                # Write default empty hostname mapping
-                mapping_path = os.path.join(mount_dir, "configs", "hostnames.yaml")
-                with open(mapping_path, "w") as f:
-                    f.write("machines:\n  default: default.yaml\n")
-
-                # Write example workspace config
-                example_wk = os.path.join(mount_dir, "configs", "default.yaml")
-                with open(example_wk, "w") as f:
-                    f.write("# Default workspace workspace config\nworkspaces: []\n")
-            finally:
-                subprocess.run(["umount", mount_dir], check=True)
-    finally:
-        close_luks(mapper_name)
-
-    # 7. Safe UUID and serial info
-    usb_uuid = subprocess.run(
-        ["blkid", "-o", "value", "-s", "UUID", part_enc],
-        capture_output=True, text=True, check=True
-    ).stdout.strip()
-
-    usb_serial = subprocess.run(
-        ["udevadm", "info", "--query", "property", "--property", "ID_SERIAL", device_path],
-        capture_output=True, text=True, check=True
-    ).stdout.split("=")[-1].strip()
-
-    with open("/etc/usbkey/usb-uuid", "w") as f:
-        f.write(usb_uuid)
-    with open("/etc/usbkey/usb-serial", "w") as f:
-        f.write(usb_serial)
-
-    print(f"USB drive initialized successfully.")
-    print(f"Serial: {usb_serial}")
-    print(f"LUKS UUID: {usb_uuid}")
+    return partition_paths
